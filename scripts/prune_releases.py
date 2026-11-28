@@ -153,6 +153,7 @@ def main() -> int:
 
     deleted_releases = []
     deleted_tags = []
+    skipped_tags = []
     for tag in obsolete:
         release = by_tag.get(tag)
         if release is not None:
@@ -160,14 +161,27 @@ def main() -> int:
                 request("DELETE", f"/repos/{repository}/releases/{release['id']}", token)
             deleted_releases.append(tag)
         if not dry_run:
-            status, _ = request(
-                "DELETE",
-                f"/repos/{repository}/git/refs/tags/{urllib.parse.quote(tag, safe='')}",
-                token,
-            )
-            if status not in (204, 404, 422):
+            try:
+                status, _ = request(
+                    "DELETE",
+                    f"/repos/{repository}/git/refs/tags/{urllib.parse.quote(tag, safe='')}",
+                    token,
+                )
+            except urllib.error.HTTPError as error:
+                # Repository rules can protect tags from the Actions token. The
+                # release is already gone; keep the workflow green and report
+                # the tag for a maintainer to remove with an admin credential.
+                if error.code not in (403, 422):
+                    raise
+                status = error.code
+            if status in (403, 422):
+                skipped_tags.append(tag)
+            elif status in (204, 404):
+                deleted_tags.append(tag)
+            else:
                 raise RuntimeError(f"unexpected tag deletion status {status}")
-        deleted_tags.append(tag)
+        else:
+            deleted_tags.append(tag)
 
     print(
         json.dumps(
@@ -177,6 +191,7 @@ def main() -> int:
                 "obsolete": obsolete,
                 "deletedReleases": deleted_releases,
                 "deletedTags": deleted_tags,
+                "skippedTags": skipped_tags,
                 "dryRun": dry_run,
             },
             ensure_ascii=True,
